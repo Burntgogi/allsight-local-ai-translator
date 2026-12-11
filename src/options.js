@@ -1,21 +1,24 @@
 import {
   PRESET_LANGUAGES,
-  STORAGE_KEY,
   DEFAULT_SETTINGS,
   LOCAL_LLM_CHUNK_SETTINGS,
   UI_LANGUAGES,
   canonicalizeLanguageCode,
+  loadSettings,
   normalizeSettings,
   resolveTargetLanguage,
   resolveUiLanguage,
-  describeTargetLanguage
+  describeTargetLanguage,
+  saveSettings
 } from "./settings.js";
 import {
   GEMMA4_SAMPLING_OPTIONS,
   getRecommendedTranslationModels,
   isGemma4Model,
+  isLoopbackLocalLlmUrl,
   isRecommendedTranslationModel,
-  normalizeLocalLlmBaseUrl
+  normalizeLocalLlmBaseUrl,
+  remoteLocalLlmPermission
 } from "./local-llm.js";
 
 const MESSAGE_TYPES = {
@@ -41,6 +44,11 @@ const I18N = {
     engineHelp: "끄면 Chrome 내장 AI(LanguageModel)를 사용합니다. 켜면 Chrome 내장 AI 대신 OpenAI 호환 Local LLM API를 사용합니다.",
     baseUrlLabel: "OpenAI 호환 API 주소",
     baseUrlPlaceholder: "예: http://localhost:1234/v1",
+    remoteConsentLabel: "이 주소로 페이지 원문 전송에 동의합니다",
+    remoteConsentHelp: "원격 서버가 페이지 원문을 받습니다. 동의한 뒤 저장하고 Chrome 접근 권한을 허용한 다음 API를 확인하세요.",
+    invalidBaseUrl: "사용자 이름이나 비밀번호가 없는 올바른 API 주소를 입력하세요.",
+    remoteHttpsRequired: "원격 API 주소는 HTTPS를 사용해야 합니다.",
+    remotePermissionDenied: "Chrome에서 원격 API 호스트 접근 권한을 허용해야 동의를 저장할 수 있습니다.",
     checkApi: "API 확인",
     modelLabel: "모델 선택",
     recommendation: "추천 모델: Gemma4 기본 모델, Qwen3.6 기본 모델",
@@ -95,6 +103,11 @@ const I18N = {
     engineHelp: "Off uses Chrome built-in AI (LanguageModel). On uses an OpenAI-compatible Local LLM API instead of Chrome built-in AI.",
     baseUrlLabel: "OpenAI-compatible API base URL",
     baseUrlPlaceholder: "Example: http://localhost:1234/v1",
+    remoteConsentLabel: "Allow sending source page text to this address",
+    remoteConsentHelp: "The remote server will receive source page text. Save your consent and grant Chrome access before checking the API.",
+    invalidBaseUrl: "Enter a valid API URL without a username or password.",
+    remoteHttpsRequired: "Remote API URLs must use HTTPS.",
+    remotePermissionDenied: "Grant Chrome access to the remote API host to save consent.",
     checkApi: "Check API",
     modelLabel: "Model",
     recommendation: "Recommended models: default Gemma4 or default Qwen3.6 models.",
@@ -169,6 +182,8 @@ const customInput = document.querySelector("#custom-language");
 const localLlmEnabled = document.querySelector("#local-llm-enabled");
 const localLlmPanel = document.querySelector("#local-llm-panel");
 const localLlmBaseUrl = document.querySelector("#local-llm-base-url");
+const remoteConsentPanel = document.querySelector("#remote-consent-panel");
+const remoteConsent = document.querySelector("#remote-consent");
 const checkLocalApiButton = document.querySelector("#check-local-api");
 const localApiStatus = document.querySelector("#local-api-status");
 const localLlmModel = document.querySelector("#local-llm-model");
@@ -188,7 +203,11 @@ uiLanguageSelect.addEventListener("change", render);
 select.addEventListener("change", render);
 customInput.addEventListener("input", render);
 localLlmEnabled.addEventListener("change", render);
-localLlmBaseUrl.addEventListener("input", render);
+localLlmBaseUrl.addEventListener("input", () => {
+  remoteConsent.checked = false;
+  localApiStatus.textContent = "";
+  render();
+});
 localLlmModel.addEventListener("change", renderGemmaOptions);
 localLlmChunkMaxItems.addEventListener("input", render);
 localLlmChunkMaxChars.addEventListener("input", render);
@@ -205,8 +224,7 @@ saveButton.addEventListener("click", () => {
 });
 
 async function load() {
-  const data = await chrome.storage.sync.get(STORAGE_KEY);
-  const settings = normalizeSettings(data[STORAGE_KEY] || DEFAULT_SETTINGS);
+  const settings = await loadSettings();
   renderUiLanguageOptions(resolveUiLanguage(settings, getBrowserLanguage()));
   uiLanguageSelect.value = settings.uiLanguage;
   applyI18n();
@@ -218,6 +236,7 @@ async function load() {
   customInput.value = settings.customLanguage;
   localLlmEnabled.checked = settings.translationEngine === "localLlm";
   localLlmBaseUrl.value = settings.localLlmBaseUrl;
+  remoteConsent.checked = Boolean(settings.localLlmRemoteConsentUrl);
   localLlmChunkMaxItems.value = settings.localLlmChunkMaxItems;
   localLlmChunkMaxChars.value = settings.localLlmChunkMaxChars;
   localLlmFullPageRetryLimit.value = settings.localLlmFullPageRetryLimit;
@@ -227,10 +246,25 @@ async function load() {
 
 async function save() {
   const settings = buildSettingsFromForm();
-  await chrome.storage.sync.set({ [STORAGE_KEY]: settings });
-  await notifySettingsUpdated();
-  status.textContent = t("saveOk");
-  render();
+  if (localLlmEnabled.checked && localLlmBaseUrl.value.trim()) {
+    validateBaseUrl();
+  }
+
+  saveButton.disabled = true;
+  try {
+    if (settings.localLlmRemoteConsentUrl) {
+      const granted = await chrome.permissions.request(remoteLocalLlmPermission(settings.localLlmRemoteConsentUrl));
+      if (!granted) {
+        throw new Error(t("remotePermissionDenied"));
+      }
+    }
+    await saveSettings(settings);
+    await notifySettingsUpdated();
+    status.textContent = t("saveOk");
+    render();
+  } finally {
+    saveButton.disabled = false;
+  }
 }
 
 async function notifySettingsUpdated() {
@@ -241,12 +275,20 @@ async function notifySettingsUpdated() {
   }
 }
 
-async function checkLocalApi() {
-  const baseUrl = normalizeLocalLlmBaseUrl(localLlmBaseUrl.value);
+function validateBaseUrl() {
+  const value = localLlmBaseUrl.value.trim();
+  const baseUrl = normalizeLocalLlmBaseUrl(value);
   if (!baseUrl) {
-    throw new Error(t("baseUrlRequired"));
+    throw new Error(t(value ? "invalidBaseUrl" : "baseUrlRequired"));
   }
+  if (!isLoopbackLocalLlmUrl(baseUrl) && !baseUrl.startsWith("https://")) {
+    throw new Error(t("remoteHttpsRequired"));
+  }
+  return baseUrl;
+}
 
+async function checkLocalApi() {
+  const baseUrl = validateBaseUrl();
   localApiStatus.textContent = t("checkingModels");
   checkLocalApiButton.disabled = true;
   try {
@@ -259,6 +301,9 @@ async function checkLocalApi() {
       throw new Error(response?.error || t("modelsLoadError"));
     }
 
+    if (baseUrl !== normalizeLocalLlmBaseUrl(localLlmBaseUrl.value)) {
+      return;
+    }
     const previous = localLlmModel.value;
     fillModelSelect(response.models, previous);
     localLlmBaseUrl.value = baseUrl;
@@ -272,12 +317,14 @@ async function checkLocalApi() {
 function buildSettingsFromForm() {
   const languageSettings = buildLanguageSettingsFromForm();
   const models = getModelsFromSelect();
+  const baseUrl = normalizeLocalLlmBaseUrl(localLlmBaseUrl.value);
   return normalizeSettings({
     ...languageSettings,
     uiLanguage: uiLanguageSelect.value || DEFAULT_SETTINGS.uiLanguage,
     translationEngine: localLlmEnabled.checked ? "localLlm" : "chromeAi",
     translationScope: DEFAULT_SETTINGS.translationScope,
-    localLlmBaseUrl: normalizeLocalLlmBaseUrl(localLlmBaseUrl.value),
+    localLlmBaseUrl: baseUrl,
+    localLlmRemoteConsentUrl: remoteConsent.checked ? baseUrl : "",
     localLlmModel: localLlmModel.value.trim(),
     localLlmModels: models,
     localLlmChunkMaxItems: localLlmChunkMaxItems.value,
@@ -367,6 +414,9 @@ function render() {
   localLlmFullPageRetryLimit.placeholder = String(LOCAL_LLM_CHUNK_SETTINGS.fullPageRetryLimit.default);
 
   const settings = buildSettingsFromForm();
+  remoteConsentPanel.hidden = !localEnabled ||
+    !settings.localLlmBaseUrl.startsWith("https://") ||
+    isLoopbackLocalLlmUrl(settings.localLlmBaseUrl);
   const browserLanguage = getBrowserLanguage();
   const uiLanguage = getUiLanguage();
   resolved.textContent = t("resolvedLanguage", {

@@ -38,6 +38,14 @@
           <label for="local-llm-base-url" data-i18n="baseUrlLabel">OpenAI 호환 API 주소</label>
           <input id="local-llm-base-url" type="url" spellcheck="false" autocomplete="off" data-i18n-placeholder="baseUrlPlaceholder" placeholder="예: http://localhost:1234/v1">
 
+          <div id="remote-consent-panel" hidden>
+            <p id="remote-consent-help" class="muted" data-i18n="remoteConsentHelp"></p>
+            <label class="check-row">
+              <input id="remote-consent" type="checkbox" aria-describedby="remote-consent-help">
+              <span data-i18n="remoteConsentLabel">이 주소로 페이지 원문 전송에 동의합니다</span>
+            </label>
+          </div>
+
           <div class="row">
             <button id="check-local-api" type="button" data-i18n="checkApi">API 확인</button>
             <span id="local-api-status" class="muted"></span>

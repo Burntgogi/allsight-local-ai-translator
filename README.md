@@ -16,7 +16,9 @@ The project was inspired by X.com (Twitter) automatic translation. The goal is t
 
 The default design uses Chrome Gemini Nano. In practice, Gemini Nano has been limited for long page translation quality and speed, so Local LLM support was added for users who already run stronger local models.
 
-Chrome AI mode does not use Google Translate, the `Translator API`, or Gemini Cloud API as a translation engine. Local LLM mode calls only the endpoint saved in the extension options.
+Chrome AI mode does not use Google Translate, the `Translator API`, or Gemini Cloud API as a translation engine. Local LLM mode sends page text to the endpoint saved in the extension options. Loopback is limited to `localhost` and `127.0.0.1`. To use a remote server, enter its HTTPS URL, separately consent to sending page text to that address, and save and grant Chrome host access before checking the API. Changing the address requires fresh consent. Requests reject redirects and URLs with embedded credentials.
+
+Settings are saved on this device. Existing synced settings can be read until you save locally. Remote consent is stored only on this device.
 
 ## Install
 
@@ -79,7 +81,9 @@ X.com(트위터)의 자동 번역 경험에서 출발해, LLM으로 웹 페이�
 
 기본 설계는 Chrome의 Gemini Nano를 이용합니다. 다만 현재 Gemini Nano는 긴 페이지 번역 품질과 속도에서 부족한 부분이 있어, 더 강한 로컬 모델을 쓰는 사용자를 위해 Local LLM 연동 기능을 추가했습니다.
 
-Chrome AI 모드는 Google Translate, `Translator API`, Gemini Cloud API를 번역 엔진으로 호출하지 않습니다. Local LLM 모드는 옵션에서 지정한 endpoint만 호출합니다.
+Chrome AI 모드는 Google Translate, `Translator API`, Gemini Cloud API를 번역 엔진으로 호출하지 않습니다. Local LLM 모드는 옵션에서 저장한 주소로 페이지 원문을 보냅니다. 루프백 주소는 `localhost`와 `127.0.0.1`을 지원합니다. 원격 서버를 쓰려면 HTTPS 주소를 입력하고 해당 주소로 원문을 보내는 데 별도로 동의하세요. 저장하고 Chrome의 호스트 접근 권한을 허용한 뒤 API를 확인하세요. 주소를 바꾸면 다시 동의해야 합니다. 리다이렉트와 사용자 정보가 포함된 URL은 거부합니다.
+
+설정은 이 기기에 저장됩니다. 처음 로컬에 저장하기 전까지는 기존 동기화 설정을 읽습니다. 원격 전송 동의는 이 기기에만 저장됩니다.
 
 ## 설치
 

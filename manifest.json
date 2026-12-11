@@ -16,6 +16,7 @@
     "http://127.0.0.1/*",
     "https://127.0.0.1/*"
   ],
+  "optional_host_permissions": ["https://*/*"],
   "background": {
     "service_worker": "src/background.js",
     "type": "module"

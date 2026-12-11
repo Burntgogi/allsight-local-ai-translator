@@ -1,7 +1,5 @@
 import {
-  LEGACY_STORAGE_KEY,
-  STORAGE_KEY,
-  normalizeSettings,
+  loadSettings,
   resolveTargetLanguage,
   resolveUiLanguage
 } from "./settings.js";
@@ -9,8 +7,10 @@ import {
   buildLocalLlmChatPayload,
   buildLocalLlmCandidateUrls,
   extractLocalLlmResponseText,
+  isLoopbackLocalLlmUrl,
   normalizeLocalLlmBaseUrl,
-  parseLocalLlmModelsResponse
+  parseLocalLlmModelsResponse,
+  remoteLocalLlmPermission
 } from "./local-llm.js";
 
 const MENU_IDS = {
@@ -53,7 +53,9 @@ const MENU_TEXT = {
 
 const ERROR_TEXT = {
   ko: {
-    invalidLocalUrl: "Local LLM API 주소가 올바르지 않습니다.",
+    invalidLocalUrl: "사용자 이름이나 비밀번호가 없는 올바른 Local LLM API 주소를 입력하세요.",
+    remoteConsentRequired: "원격 API를 호출하려면 HTTPS 주소를 입력하고 옵션에서 해당 주소의 원문 전송에 동의한 뒤 저장하세요.",
+    remotePermissionRequired: "Chrome에서 이 원격 API 호스트에 대한 접근 권한을 허용하세요.",
     emptyCallableModels: "호출 가능한 모델 목록이 비어 있습니다.",
     localApiError: "Local LLM API 오류: {detail}. url={url}",
     emptyModelsAtUrl: "모델 목록이 비어 있습니다. url={url}",
@@ -63,7 +65,9 @@ const ERROR_TEXT = {
     httpFailed: "Local LLM API 호출 실패: {status} {detail}"
   },
   en: {
-    invalidLocalUrl: "The Local LLM API URL is invalid.",
+    invalidLocalUrl: "Enter a valid Local LLM API URL without a username or password.",
+    remoteConsentRequired: "To use a remote API, enter its HTTPS URL and save your consent in options to send source text to that address.",
+    remotePermissionRequired: "Allow access to this remote API host in Chrome.",
     emptyCallableModels: "The callable model list is empty.",
     localApiError: "Local LLM API error: {detail}. url={url}",
     emptyModelsAtUrl: "The model list is empty. url={url}",
@@ -193,7 +197,7 @@ async function resolveMessageForAction(actionId) {
   }
 
   if (actionId === MENU_IDS.restore) {
-    const settings = await getStoredSettings();
+    const settings = await loadSettings();
     return {
       type: MESSAGE_TYPES.restore,
       uiLanguage: getUiLanguage(settings)
@@ -201,7 +205,7 @@ async function resolveMessageForAction(actionId) {
   }
 
   if (actionId === MENU_IDS.probe) {
-    const settings = await getStoredSettings();
+    const settings = await loadSettings();
     return {
       type: MESSAGE_TYPES.probe,
       targetLanguage: getTargetLanguage(settings),
@@ -214,7 +218,7 @@ async function resolveMessageForAction(actionId) {
 }
 
 async function buildTranslateMessage(scope) {
-  const settings = await getStoredSettings();
+  const settings = await loadSettings();
   return {
     type: MESSAGE_TYPES.translate,
     targetLanguage: getTargetLanguage(settings),
@@ -224,25 +228,13 @@ async function buildTranslateMessage(scope) {
   };
 }
 
-async function getStoredSettings() {
-  const data = await chrome.storage.sync.get([STORAGE_KEY, LEGACY_STORAGE_KEY]);
-  const raw = data[STORAGE_KEY] || data[LEGACY_STORAGE_KEY];
-  const settings = normalizeSettings(raw);
-
-  if (!data[STORAGE_KEY] && data[LEGACY_STORAGE_KEY]) {
-    await chrome.storage.sync.set({ [STORAGE_KEY]: settings });
-  }
-
-  return settings;
-}
-
 function getTargetLanguage(settings) {
   return resolveTargetLanguage(settings, getBrowserLanguage());
 }
 
 async function getStoredUiLanguage() {
   try {
-    return getUiLanguage(await getStoredSettings());
+    return getUiLanguage(await loadSettings());
   } catch {
     return resolveUiLanguage({}, getBrowserLanguage());
   }
@@ -344,12 +336,7 @@ function respondAsync(sendResponse, task) {
 
 async function handleLocalLlmListModels(message) {
   const uiLanguage = normalizeUiLanguage(message.uiLanguage);
-  const baseUrl = normalizeLocalLlmBaseUrl(message.baseUrl);
-  if (!baseUrl) {
-    throw new Error(t(uiLanguage, "invalidLocalUrl"));
-  }
-
-  const responseJson = await fetchFirstLocalLlmJson(baseUrl, "models", {
+  const responseJson = await fetchFirstLocalLlmJson(message.baseUrl, "models", {
     method: "GET",
     headers: { accept: "application/json" }
   }, uiLanguage);
@@ -363,11 +350,6 @@ async function handleLocalLlmListModels(message) {
 
 async function handleLocalLlmTranslate(message) {
   const uiLanguage = normalizeUiLanguage(message.uiLanguage);
-  const baseUrl = normalizeLocalLlmBaseUrl(message.baseUrl);
-  if (!baseUrl) {
-    throw new Error(t(uiLanguage, "invalidLocalUrl"));
-  }
-
   const controller = new AbortController();
   if (message.localRequestId) {
     localLlmRequests.set(message.localRequestId, controller);
@@ -379,7 +361,7 @@ async function handleLocalLlmTranslate(message) {
       prompt: message.prompt,
       targetLanguage: message.targetLanguage
     });
-    const responseJson = await fetchFirstLocalLlmJson(baseUrl, "chat/completions", {
+    const responseJson = await fetchFirstLocalLlmJson(message.baseUrl, "chat/completions", {
       method: "POST",
       headers: {
         accept: "application/json",
@@ -398,8 +380,17 @@ async function handleLocalLlmTranslate(message) {
   }
 }
 
-async function fetchFirstLocalLlmJson(baseUrl, path, init, uiLanguage = "ko") {
-  const cacheKey = `${normalizeLocalLlmBaseUrl(baseUrl)}|${path}`;
+async function fetchFirstLocalLlmJson(requestedUrl, path, init, uiLanguage) {
+  const baseUrl = normalizeLocalLlmBaseUrl(requestedUrl);
+  if (!baseUrl) {
+    throw new Error(t(uiLanguage, "invalidLocalUrl"));
+  }
+
+  const isLoopback = isLoopbackLocalLlmUrl(baseUrl);
+  if (!isLoopback && !baseUrl.startsWith("https://")) {
+    throw new Error(t(uiLanguage, "remoteConsentRequired"));
+  }
+  const cacheKey = `${baseUrl}|${path}`;
   const candidateUrls = buildLocalLlmCandidateUrls(baseUrl, path);
   const cachedUrl = localLlmEndpointCache.get(cacheKey);
   const urls = cachedUrl
@@ -408,8 +399,18 @@ async function fetchFirstLocalLlmJson(baseUrl, path, init, uiLanguage = "ko") {
   let lastError;
 
   for (const url of urls) {
+    if (!isLoopback) {
+      const settings = await loadSettings();
+      if (settings.localLlmRemoteConsentUrl !== baseUrl) {
+        throw new Error(t(uiLanguage, "remoteConsentRequired"));
+      }
+      if (!await chrome.permissions.contains(remoteLocalLlmPermission(baseUrl))) {
+        throw new Error(t(uiLanguage, "remotePermissionRequired"));
+      }
+    }
+
     try {
-      const response = await fetch(url, init);
+      const response = await fetch(url, { ...init, redirect: "error" });
       const responseJson = await readJsonResponse(response, uiLanguage);
       if (responseJson?.error) {
         const detail = responseJson.error?.message || responseJson.error;
