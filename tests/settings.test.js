@@ -69,3 +69,39 @@ test("normalizes and resolves UI language", async () => {
   assert.equal(settingsModule.resolveUiLanguage({ uiLanguage: "auto" }, "en-US"), "en");
   assert.equal(settingsModule.resolveUiLanguage({ uiLanguage: "ko" }, "en-US"), "ko");
 });
+
+test("reads existing settings until the first local save and keeps remote consent device-local", async () => {
+  const { LEGACY_STORAGE_KEY, STORAGE_KEY, loadSettings, saveSettings } = await import("../src/settings.js");
+  const baseUrl = "https://models.example/v1";
+  const syncedSettings = {
+    translationEngine: "localLlm",
+    localLlmBaseUrl: baseUrl,
+    localLlmRemoteConsentUrl: baseUrl,
+    uiLanguage: "ko"
+  };
+  const local = {};
+  const sync = { [LEGACY_STORAGE_KEY]: syncedSettings };
+  let syncReads = 0;
+  const storage = {
+    local: {
+      get: async () => local,
+      set: async (settings) => Object.assign(local, settings)
+    },
+    sync: {
+      get: async () => { syncReads++; return sync; },
+      set: async () => assert.fail("settings should never be written to sync")
+    }
+  };
+
+  const legacy = await loadSettings(storage);
+  assert.equal(legacy.uiLanguage, "ko");
+  assert.equal(legacy.localLlmBaseUrl, baseUrl);
+  assert.equal(legacy.localLlmRemoteConsentUrl, "");
+  sync[STORAGE_KEY] = { ...syncedSettings, uiLanguage: "en" };
+  assert.equal((await loadSettings(storage)).uiLanguage, "en");
+
+  await saveSettings(syncedSettings, storage);
+  assert.equal(local[STORAGE_KEY].localLlmRemoteConsentUrl, baseUrl);
+  assert.deepEqual(await loadSettings(storage), local[STORAGE_KEY]);
+  assert.equal(syncReads, 2);
+});

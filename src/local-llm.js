@@ -9,22 +9,33 @@ export const GEMMA4_SAMPLING_OPTIONS = {
 };
 
 export function normalizeLocalLlmBaseUrl(baseUrl) {
-  const value = String(baseUrl || "").trim();
-  if (!value) {
+  const value = typeof baseUrl === "string" ? baseUrl.trim() : "";
+  const authority = /^https?:\/\/([^/?#\\]+)/i.exec(value)?.[1];
+  if (!authority || authority.includes("@") || /[\u0000-\u001f\\]/.test(value)) {
     return "";
   }
 
   try {
     const url = new URL(value);
-    if (!["http:", "https:"].includes(url.protocol)) {
+    if (url.username || url.password) {
       return "";
     }
     url.hash = "";
     url.search = "";
-    return url.toString().replace(/\/$/, "");
+    return url.toString().replace(/\/+$/, "");
   } catch {
     return "";
   }
+}
+
+export function isLoopbackLocalLlmUrl(baseUrl) {
+  const { hostname } = new URL(baseUrl);
+  return hostname === "localhost" || hostname === "127.0.0.1";
+}
+
+export function remoteLocalLlmPermission(baseUrl) {
+  const { hostname } = new URL(baseUrl);
+  return { origins: [`https://${hostname}/*`] };
 }
 
 export function buildLocalLlmUrl(baseUrl, path) {

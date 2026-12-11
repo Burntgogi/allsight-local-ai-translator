@@ -1,4 +1,4 @@
-import { normalizeLocalLlmBaseUrl } from "./local-llm.js";
+import { isLoopbackLocalLlmUrl, normalizeLocalLlmBaseUrl } from "./local-llm.js";
 
 export const STORAGE_KEY = "aiPageTranslatorSettings";
 export const LEGACY_STORAGE_KEY = "geminiNanoTranslatorSettings";
@@ -34,6 +34,7 @@ export const DEFAULT_SETTINGS = {
   presetLanguage: "ko",
   customLanguage: "",
   localLlmBaseUrl: "",
+  localLlmRemoteConsentUrl: "",
   localLlmModel: "",
   localLlmModels: [],
   localLlmChunkMaxItems: LOCAL_LLM_CHUNK_SETTINGS.chunkMaxItems.default,
@@ -74,6 +75,11 @@ export function normalizeSettings(raw) {
   const localLlmModels = Array.isArray(value.localLlmModels)
     ? Array.from(new Set(value.localLlmModels.map((model) => String(model || "").trim()).filter(Boolean)))
     : DEFAULT_SETTINGS.localLlmModels;
+  const localLlmBaseUrl = normalizeLocalLlmBaseUrl(value.localLlmBaseUrl);
+  const hasRemoteConsent = translationEngine === "localLlm" &&
+    localLlmBaseUrl.startsWith("https://") &&
+    !isLoopbackLocalLlmUrl(localLlmBaseUrl) &&
+    value.localLlmRemoteConsentUrl === localLlmBaseUrl;
 
   return {
     translationEngine,
@@ -85,7 +91,8 @@ export function normalizeSettings(raw) {
       DEFAULT_SETTINGS.presetLanguage
     ),
     customLanguage: String(value.customLanguage || "").trim(),
-    localLlmBaseUrl: normalizeLocalLlmBaseUrl(value.localLlmBaseUrl),
+    localLlmBaseUrl,
+    localLlmRemoteConsentUrl: hasRemoteConsent ? localLlmBaseUrl : "",
     localLlmModel: String(value.localLlmModel || "").trim(),
     localLlmModels,
     localLlmChunkMaxItems: normalizeIntegerSetting(
@@ -101,6 +108,24 @@ export function normalizeSettings(raw) {
       LOCAL_LLM_CHUNK_SETTINGS.fullPageRetryLimit
     )
   };
+}
+
+export async function loadSettings(storage = chrome.storage) {
+  const local = await storage.local.get(STORAGE_KEY);
+  if (local[STORAGE_KEY]) {
+    return normalizeSettings(local[STORAGE_KEY]);
+  }
+
+  // Preserve previous installations until their next save. Consent is device-local.
+  const synced = await storage.sync.get([STORAGE_KEY, LEGACY_STORAGE_KEY]);
+  return normalizeSettings({
+    ...(synced[STORAGE_KEY] || synced[LEGACY_STORAGE_KEY]),
+    localLlmRemoteConsentUrl: ""
+  });
+}
+
+export async function saveSettings(settings, storage = chrome.storage) {
+  await storage.local.set({ [STORAGE_KEY]: normalizeSettings(settings) });
 }
 
 export function resolveUiLanguage(settings, browserLanguage) {
